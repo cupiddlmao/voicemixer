@@ -10,6 +10,7 @@
 #include <QtCore/QDir>
 #include <cmath>
 #include <cstring>
+#include <sys/stat.h>
 #include <stdexcept>
 namespace {
 class Test:public QObject {
@@ -42,7 +43,7 @@ class Test:public QObject {
             else if(phase==2&&recorder->position>.55){recorder->record();pauseAt=recorder->position;advance(3);}
             else if(phase==3&&phaseTime.elapsed()>250){require(recorder->recordPaused&&std::abs(recorder->position-pauseAt)<.001,"REC pause changed recorded duration");recorder->record();advance(4);}
             else if(phase==4&&!recorder->recording&&!recorder->finalizing){
-                firstFile=recorder->recordFile;auto metadata=probe(firstFile),stream=metadata.value("streams").toArray()[0].toObject();require(stream.value("channels").toInt()==2,"pre-fader recording was not stereo");require(std::abs(metadata.value("format").toObject().value("duration").toString().toDouble()-1.2)<.01,"record timer/pre-roll duration wrong");
+                firstFile=recorder->recordFile;struct stat recorded;require(::stat(QFile::encodeName(firstFile).constData(),&recorded)==0&&(recorded.st_mode&0777)==0600,"recording is not private to this user");auto metadata=probe(firstFile),stream=metadata.value("streams").toArray()[0].toObject();require(stream.value("channels").toInt()==2,"pre-fader recording was not stereo");require(std::abs(metadata.value("format").toObject().value("duration").toString().toDouble()-1.2)<.01,"record timer/pre-roll duration wrong");
                 const auto audio=decode(firstFile);QTextStream(stdout)<<"Pre-fader amplitude "<<amplitude(audio,2,0,333)<<" / "<<amplitude(audio,2,0,777)<<" right "<<amplitude(audio,2,1,777)<<"\n";require(std::abs(amplitude(audio,2,0,333)-.04)<.003&&amplitude(audio,2,0,777)<.002,"raw input was affected by strip mute/EQ or lost stereo");require(QDir(settings.directory).entryList({"*_Track1.wav"}).size()==1&&QDir(settings.directory).entryList({"*_Track2.wav"}).size()==1,"multitrack files missing");
                 settings.busMode=true;settings.bus=5;settings.channels=8;settings.format="BWF";settings.bits=24;settings.rate=44100;settings.preSeconds=0;settings.stopAfter=.35;settings.prefix="Composite";recorder->configure();advance(5);
             }else if(phase==5&&phaseTime.elapsed()>500&&recorder->inputReady){recorder->record();advance(6);}

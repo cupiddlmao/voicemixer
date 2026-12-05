@@ -4,6 +4,7 @@
 #include "paths.h"
 #include "console.h"
 #include "ui_dialog.h"
+#include "trusted_path.h"
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QFormLayout>
@@ -15,6 +16,7 @@
 #include <QtWidgets/QDialogButtonBox>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QScrollArea>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QDir>
 #include <QtCore/QJsonArray>
@@ -25,12 +27,18 @@
 
 namespace {
 QString stripName(int i){return i<5?QString("Hardware input %1").arg(i+1):QStringList{"System","Music","AUX"}[i-5];}
-QString resolvePlugin(const ProfilePlugin& plugin){
-    if(QFileInfo::exists(plugin.file))return plugin.file;
+struct Located{QString file;bool untrusted=false;};
+// A stored plugin path is untrusted input: the host would load it as code, so
+// it counts only when root or this user alone could have placed it (see
+// trusted_path.h). Anything else is looked up where plugins are installed,
+// exactly as a missing file is, and reported as refused when it does exist.
+Located resolvePlugin(const ProfilePlugin& plugin){
+    const bool present=QFileInfo::exists(plugin.file);
+    if(present&&pathIsTrusted(QFile::encodeName(plugin.file)))return {plugin.file};
     const auto base=QFileInfo(plugin.file).fileName();
     const QStringList directories=plugin.format=="VST3"?QStringList{QDir::homePath()+"/.vst3",QDir::homePath()+"/.vst3/yabridge","/usr/lib/vst3","/usr/local/lib/vst3"}:QStringList{QDir::homePath()+"/.ladspa","/usr/lib/ladspa","/usr/lib64/ladspa","/usr/local/lib/ladspa"};
-    for(const auto& dir:directories)if(QFileInfo::exists(dir+"/"+base))return dir+"/"+base;
-    return {};
+    for(const auto& dir:directories)if(QFileInfo::exists(dir+"/"+base))return {dir+"/"+base};
+    return {{},present};
 }
 void reportProfile(Engine& engine,const QString& title,const QString& text){engine.message=text;if(engine.changed)engine.changed();QMessageBox::warning(QApplication::activeWindow(),title,text);}
 }
@@ -95,8 +103,8 @@ bool reviewProfile(ProfileBundle& profile,const Settings& current,const QList<De
     if(!profile.legacy)for(int i=0;i<8;++i){
         QJsonArray plugins=profile.racks[i].value("plugins").toArray();
         for(int p=0;p<plugins.size();++p){auto plugin=plugins[p].toObject();ProfilePlugin info;QString error;profilePlugin(plugin.value("description").toString(),info,error);const auto located=resolvePlugin(info);
-            if(located.isEmpty()){missing[i]=true;notices<<QString("Missing plugin on %1: %2 (%3)").arg(stripName(i),info.name,info.file);}
-            else if(located!=info.file){plugin.insert("description",relocateProfilePlugin(plugin.value("description").toString(),located));plugins[p]=plugin;notices<<"Located plugin: "+info.name+" at "+located;}
+            if(located.file.isEmpty()){missing[i]=true;notices<<(located.untrusted?QString("Refused plugin on %1: %2 (%3 is not an installed plugin location; its rack stays off)"):QString("Missing plugin on %1: %2 (%3)")).arg(stripName(i),info.name,info.file);}
+            else if(located.file!=info.file){plugin.insert("description",relocateProfilePlugin(plugin.value("description").toString(),located.file));plugins[p]=plugin;notices<<"Located plugin: "+info.name+" at "+located.file;}
         }profile.racks[i].insert("plugins",plugins);
     }
     summary->setText(QString("%1 of %2 device mappings change. ").arg(changed).arg(10)
@@ -107,7 +115,7 @@ bool reviewProfile(ProfileBundle& profile,const Settings& current,const QList<De
     // text because the file names in it are the point.
     auto* noticesHeader=new QHBoxLayout;noticesHeader->setSpacing(8);
     noticesHeader->addWidget(ui::section("Notices"));
-    int problems=0;for(const auto& line:notices)if(line.startsWith("Missing "))++problems;
+    int problems=0;for(const auto& line:notices)if(line.startsWith("Missing ")||line.startsWith("Refused "))++problems;
     noticesHeader->addWidget(ui::pill(problems?QString("%1 TO CHECK").arg(problems):QString("NONE"),
                                       problems?ui::Tone::Danger:ui::Tone::Active));
     noticesHeader->addStretch();
@@ -125,7 +133,7 @@ bool reviewProfile(ProfileBundle& profile,const Settings& current,const QList<De
     layout.addWidget(&chains);
     auto* rollback=ui::micro("A local rollback backup is created before applying the restore. Mixer audio may briefly reconnect.");
     layout.addWidget(rollback);
-    auto* explanation=ui::micro("Review devices before restoring. Plugin chains contain saved controls, not plugin software. Missing plugins are retained in the saved chain and the affected rack is disabled until resolved.");
+    auto* explanation=ui::micro("Review devices before restoring. Plugin chains contain saved controls, not plugin software. Missing plugins are retained in the saved chain and the affected rack is disabled until resolved. A plugin file outside the installed plugin folders is treated the same way and never loaded.");
     layout.addWidget(explanation);
     QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
     ui::primary(buttons.button(QDialogButtonBox::Ok));

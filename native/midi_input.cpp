@@ -3,6 +3,7 @@
 #include <poll.h>
 #include <cerrno>
 #include <cstring>
+#include <algorithm>
 #include <vector>
 
 // Mapping -------------------------------------------------------------------
@@ -245,25 +246,22 @@ void MidiInput::rebuildSubscriptions() {
 }
 
 void MidiInput::deliver(MidiBinding::Message message,int channel,int number,int value) {
-    QList<MidiAction> actions;
-    ActionHandler hook;
-    RawHandler raw;
-    {
-        QMutexLocker lock(&mutex);
-        // The learn hook sees the message itself, including the common case where
-        // no binding matched: that is what the editor is waiting for.
-        raw=rawHandler;
-        actions=mapMidiEvent(bindings,message,channel,number,value);
-        // No match is the common case — a device transmits every message on its
-        // way past — so it queues nothing and calls no action hook.
-        if(!actions.isEmpty()){
-            // The queue is how an application polls, the hook is how it is told
-            // now. Both see the same batch; the hook borrows it and must not keep
-            // it.
-            pending.append(actions);
-            hook=handler;
-        }
+    // Both hooks run under the lock, on purpose. A hook only marshals (it posts
+    // to another thread), so holding the lock costs nothing, and it is what makes
+    // setHandler()/setRawHandler()/close() a real barrier: an owner that takes its
+    // hook back and then destroys the object the hook marshals into can never
+    // race a callback that is still inside invokeMethod on a raw pointer.
+    QMutexLocker lock(&mutex);
+    const QList<MidiAction> actions=mapMidiEvent(bindings,message,channel,number,value);
+    // No match is the common case — a device transmits every message on its way
+    // past — so it queues nothing and calls no action hook.
+    if(!actions.isEmpty()){
+        const int overflow=static_cast<int>(pending.size())+static_cast<int>(actions.size())-maxQueuedActions;
+        if(overflow>0)pending.remove(0,int(std::min<qsizetype>(overflow,pending.size())));
+        pending.append(actions);
+        if(handler)handler(actions);
     }
-    if(raw)raw(message,channel,number,value);
-    if(hook)hook(actions);
+    // The learn hook sees the message itself, including the common case where
+    // no binding matched: that is what the editor is waiting for.
+    if(rawHandler)rawHandler(message,channel,number,value);
 }

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <csignal>
 #include <unistd.h>
+#include <sys/stat.h>
 QJsonObject RecorderSettings::json()const{
     QJsonArray a,p;for(bool v:armed)a.append(v);for(bool v:playback)p.append(v);
     return {{"directory",directory},{"prefix",prefix},{"format",format},{"busMode",busMode},{"bus",bus},{"channels",channels},{"bits",bits},{"rate",rate},{"kbps",kbps},{"bufferSeconds",bufferSeconds},{"preSeconds",preSeconds},{"stopAfter",stopAfter},{"gain",gain},{"multitrack",multitrack},{"playOnLoad",playOnLoad},{"loop",loop},{"armed",a},{"playback",p}};
@@ -33,6 +34,10 @@ void RecorderSettings::load(const QJsonObject& o){
 }
 QString mediaTool(const QString& name){const QString executable=QStandardPaths::findExecutable(name);if(!executable.isEmpty())return executable;const auto local=QCoreApplication::applicationDirPath()+"/../.deps/ffmpeg/usr/bin/"+name;return QFileInfo::exists(local)?local:QString{};}
 Recorder::Recorder(RecorderSettings& settings,std::function<std::array<RecorderSource,5>()> sources,QObject* parent,QString name):QObject(parent),s(settings),physical(std::move(sources)),prefix(std::move(name)){
+    // Recordings are microphone and system audio: private to this user whatever
+    // the umask is. FFmpeg creates the files, so the one place to restrict them is
+    // the encoder process itself; the player and linkers write no files.
+    encoder.setChildProcessModifier([]{::umask(0077);});
     if(qEnvironmentVariableIsSet("LINUX_MIXER_DEBUG_TAPE")){int id=0;for(auto* process:{&encoder,&decoder,&player,&probe,&linker}){process->setObjectName(QStringList{"encoder","decoder","player","probe","linker"}[id++]);connect(process,&QProcess::stateChanged,this,[this,process](QProcess::ProcessState state){qInfo("Tape %s state=%d playing=%d paused=%d pending=%d loops=%d pos=%.3f",qPrintable(process->objectName()),int(state),playing,playPaused,decoderPending,completedPlays,position);});}}
     if(s.directory.isEmpty())s.directory=QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)+"/Linux Mixer";
     captureTimer.setInterval(10);connect(&captureTimer,&QTimer::timeout,this,[this]{
@@ -162,7 +167,9 @@ void Recorder::record(){
     const auto ffmpeg=mediaTool("ffmpeg");if(ffmpeg.isEmpty()){error="Install FFmpeg to record audio";notify();return;}
     if(capture.state()!=QProcess::Running||!inputReady){error="Recorder source is connecting; try Record when the input meter is ready";notify();return;}
     if(!s.busMode&&std::none_of(s.armed.begin(),s.armed.end(),[](bool a){return a;})){error="Arm at least one input";notify();return;}
-    stopPlayback();if(!QDir().mkpath(s.directory)){error="Cannot create recording folder";notify();return;}
+    stopPlayback();const bool folderExisted=QFileInfo::exists(s.directory);if(!QDir().mkpath(s.directory)){error="Cannot create recording folder";notify();return;}
+    // A folder this recorder had to create is owner-only; one the user chose keeps the permissions they gave it.
+    if(!folderExisted)QFile::setPermissions(s.directory,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
     outputChannels=s.busMode?std::clamp(s.channels,1,8):2;if(s.format=="MP3")outputChannels=2;
     if(s.busMode&&outputChannels!=s.channels){error="MP3 requires 2 channels; select stereo in recorder options";notify();return;}
     QString safe=s.prefix.trimmed();safe.replace(QRegularExpression("[/\\\\\\x00-\\x1f]"),"_");if(safe.isEmpty())safe="Record";

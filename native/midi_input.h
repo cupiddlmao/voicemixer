@@ -70,7 +70,9 @@
 //    reader understands, matched or not, and runs on the reader thread like the
 //    action hook, so the editor must marshal it the same way. It is cleared when
 //    the reader closes and when the editor closes, so it can never outlive the
-//    widget that armed it.
+//    widget that armed it. Clearing it takes the reader's lock, which is held
+//    across every callback, so once setRawHandler({}) returns no callback that
+//    copied the old hook is still running.
 
 // One action ready to run, with the id of the binding that asked for it. The id is
 // carried so a later UI and a test can say which binding fired without comparing
@@ -106,7 +108,13 @@ class MidiInput:public QThread {
 public:
     // Called on the reader thread with each delivered batch, after the batch has
     // been queued for takeActions(). It must not block, touch Settings or the
-    // engine, or paint; keep it to a marshal.
+    // engine, or paint; keep it to a marshal. It runs with the reader's lock held,
+    // so setHandler(), setRawHandler() and close() from another thread cannot
+    // return while a callback is in flight. That is what lets an owner take its
+    // hook back and then destroy the object the hook marshals into; a callback
+    // that only copied the hook before that cannot still be running after it.
+    // For the same reason the hook must never call back into this MidiInput:
+    // the lock is not recursive.
     using ActionHandler=std::function<void(const QList<MidiAction>&)>;
     // Called on the reader thread for every received controller or note-on
     // message, whether or not a binding matched it: learn mode is exactly the
@@ -153,9 +161,12 @@ public:
     // Replaces the learn hook. Pass {} to disarm it; the editor clears it when
     // Learn completes and when it closes. close() clears it as well.
     void setRawHandler(RawHandler value);
-    // Drains what has been delivered since the last call. The queue is bounded by
-    // the caller's patience rather than a fixed cap: MIDI is a handful of bytes per
-    // event and an event only queues when it matched a binding.
+    // Drains what has been delivered since the last call. An event only queues
+    // when it matched a binding, but an application that drives the handler and
+    // never polls must not grow the queue without bound under sustained MIDI
+    // traffic, so it keeps at most maxQueuedActions and drops the oldest ones
+    // first: the newest message from a control is the one that says where it is.
+    static constexpr int maxQueuedActions=4096;
     QList<MidiAction> takeActions();
     QString takeError();
 };

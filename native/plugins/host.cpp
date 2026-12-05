@@ -9,6 +9,8 @@
 #include <iostream>
 #include <cmath>
 #include <unistd.h>
+#include <sys/stat.h>
+#include "../trusted_path.h"
 #include "wider_controls.h"
 #include "autotune_controls.h"
 #include "rack_look_and_feel.h"
@@ -49,7 +51,10 @@ public:
     ComboBox list;Label status;std::unique_ptr<FileChooser> chooser;int ticks=0,operationDepth=0;bool saving=false,editorWasOpen=false,incompleteLoad=false;
     explicit Rack(File dir,String node,String label):folder(dir),nodeName(node),title(label){
         setLookAndFeel(&look);
-        folder.createDirectory();formats.addDefaultFormats();
+        // The rack folder holds plugin paths and saved plugin state, which are
+        // this user's alone; it is created here and by the console, never shared.
+        if(folder.createDirectory())::chmod(folder.getFullPathName().toUTF8(),0700);
+        formats.addDefaultFormats();
         publishVisibility(false);
         // Four jobs in one row: manage the rack, inspect the plugin, change its
         // state, reorder it. The component ID is the job, so the look-and-feel
@@ -182,6 +187,8 @@ public:
         const String quarantined=folder.getChildFile("loading.txt").loadFileAsString();
         if(auto* a=items.getArray())for(const auto& item:*a){
             auto xml=parseXML(item["description"].toString());PluginDescription d;if(!xml||!d.loadFromXml(*xml)){incompleteLoad=true;continue;}
+            // rack.json is read back from disk, so its paths are untrusted like a profile's: a library anyone could plant or replace is refused before anything is opened.
+            if(!pathIsTrusted(d.fileOrIdentifier.toRawUTF8())){incompleteLoad=true;report("Refused "+d.name+": "+d.fileOrIdentifier+" is not an installed plugin location; move it into ~/.vst3, ~/.ladspa or the matching system folder");continue;}
             if(d.createIdentifierString()==quarantined){incompleteLoad=true;report("Skipped a plugin that previously crashed while loading: "+d.name);continue;}
             folder.getChildFile("loading.txt").replaceWithText(d.createIdentifierString());
             if(!instantiate(d,item["state"].toString(),bool(item["bypass"])))incompleteLoad=true;
@@ -216,7 +223,14 @@ public:
         // plugin may need its audio thread to complete the state request.
         Array<var> a;
         for(auto& s:slots){MemoryBlock data;s.plugin->getStateInformation(data);auto* o=new DynamicObject;o->setProperty("description",s.description.createXml()->toString());o->setProperty("state",data.toBase64Encoding());o->setProperty("bypass",s.bypass);a.add(var(o));}
-        auto* root=new DynamicObject;root->setProperty("plugins",a);const String text=JSON::toString(var(root));if(folder.getChildFile("rack.json").loadFileAsString()==text)return true;TemporaryFile tmp(folder.getChildFile("rack.json"));const bool ok=tmp.getFile().replaceWithText(text)&&tmp.overwriteTargetFileWithTemporary();if(!ok)stateDirty=true;return ok;
+        auto* root=new DynamicObject;root->setProperty("plugins",a);const String text=JSON::toString(var(root));if(folder.getChildFile("rack.json").loadFileAsString()==text)return true;const bool ok=writePrivate(folder.getChildFile("rack.json"),text);if(!ok)stateDirty=true;return ok;
+    }
+    // Owner-only before it replaces the live copy: saved states carry plugin
+    // paths and presets, and a default umask would leave them readable by every
+    // local user. The temporary file is renamed into place, so its mode is kept.
+    static bool writePrivate(File target,const String& text){
+        TemporaryFile tmp(target);
+        return tmp.getFile().replaceWithText(text)&&::chmod(tmp.getFile().getFullPathName().toUTF8(),0600)==0&&tmp.overwriteTargetFileWithTemporary();
     }
     void choose(){
         chooser=std::make_unique<FileChooser>("Select a Linux VST3 bundle or yabridge VST3 wrapper",File::getSpecialLocation(File::userHomeDirectory).getChildFile(".vst3"),"*.vst3;*.so",false);

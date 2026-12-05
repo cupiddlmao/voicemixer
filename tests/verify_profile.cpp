@@ -2,6 +2,7 @@
 #include "plugin_racks.h"
 #include "routing.h"
 #include "paths.h"
+#include "trusted_path.h"
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QComboBox>
@@ -36,6 +37,16 @@ bool waitFor(const std::function<bool()>& condition,int milliseconds=12000){QEve
 int runProfileTests(){try{
     QString error;ProfileBundle parsed;auto original=bundle();
     require(parseProfile(encodeProfile(original),parsed,error),qPrintable(error));require(parsed.racks==original.racks&&parsed.settings==original.settings,"bundle round-trip changed data");
+    // A stored plugin path is code the host would load, so it is trusted only
+    // when root or this user own every part of it and nobody else can write there.
+    {QTemporaryDir owned(QCoreApplication::applicationDirPath()+"/trust-XXXXXX");require(owned.isValid(),"cannot create trust probe folder");
+     const auto touch=[](const QString& path){QFile file(path);return file.open(QIODevice::WriteOnly)&&file.write("x")==1;};
+     const QString mine=owned.filePath("Mine.so");require(touch(mine)&&pathIsTrusted(QFile::encodeName(mine)),"a file this user owns in a private folder is not trusted");
+     QTemporaryDir shared;const QString planted=shared.filePath("Planted.so");
+     require(QFile::setPermissions(shared.path(),QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner|QFile::ReadGroup|QFile::WriteGroup|QFile::ExeGroup|QFile::ReadOther|QFile::WriteOther|QFile::ExeOther)&&touch(planted),"cannot create planted probe");
+     require(!pathIsTrusted(QFile::encodeName(planted)),"a file in a folder others can write was trusted");
+     require(QFile::link(planted,owned.filePath("Link.so"))&&!pathIsTrusted(QFile::encodeName(owned.filePath("Link.so"))),"a link to a planted file was trusted");
+     require(!pathIsTrusted("/nonexistent/Plugin.so"),"a missing file was trusted");}
     for(int version=1;version<=3;++version){auto legacy=original.settings;legacy["version"]=version;require(parseProfile(QJsonDocument(legacy).toJson(),parsed,error)&&parsed.legacy,"legacy preset rejected");}
     auto invalid=[&](ProfileBundle b){require(!parseProfile(encodeProfile(b),parsed,error),"invalid bundle accepted");};
     auto incomplete=original;incomplete.settings.remove("gain");invalid(incomplete);
@@ -76,7 +87,7 @@ int runProfileTests(){try{
     QList<Device> devices{{"mic-a","Microphone A",true,{"MONO"}},{"output-a","Headphones A",false,{"FL","FR"}},{"output-b","Headphones B",false,{"FL","FR"}}};
     bool noticed=false;auto reviewed=original;reviewLater(true,noticed);require(reviewProfile(reviewed,current,devices),"review did not accept");require(noticed,"missing device/plugin notices absent");Settings result;result.load(reviewed.settings);require(result.mic=="mic-a"&&result.routing.outputs[0]=="output-b","device remapping failed");require(!result.pluginRacks[0]&&reviewed.racks[0]==original.racks[0],"missing plugin state lost or rack enabled");
     reviewed=original;reviewLater(false,noticed);require(!reviewProfile(reviewed,current,devices),"review cancel ignored");
-    QTextStream(stdout)<<"PASS: profile round-trip, legacy v1/v2/v3, invalid/oversized/state/XML validation, rollback backups and partial-write recovery, symlink rejection, missing-device/plugin notices, remapping and cancel.\n";return 0;
+    QTextStream(stdout)<<"PASS: profile round-trip, legacy v1/v2/v3, invalid/oversized/state/XML validation, rollback backups and partial-write recovery, symlink rejection, plugin-location trust, missing-device/plugin notices, remapping and cancel.\n";return 0;
 }catch(const std::exception& e){QTextStream(stderr)<<"FAIL: "<<e.what()<<'\n';return 1;}}
 
 int runProfileFlow(){try{

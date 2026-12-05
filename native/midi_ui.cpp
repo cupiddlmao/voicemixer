@@ -119,8 +119,10 @@ MidiEditor::MidiEditor(Engine& engine,MidiInput* input,QWidget* parent)
 }
 
 MidiEditor::~MidiEditor() {
-    // Disarm before the widget goes: the reader may still be holding a copy of the
-    // hook it was calling.
+    // Take the hook back before the widget goes. The reader holds its lock across
+    // every callback, so once this returns no callback holding a copy of the hook
+    // is still running, and none can start; a call it already queued is dropped
+    // by Qt with the dialog.
     alive->store(false);
     if(input)input->setRawHandler({});
 }
@@ -173,8 +175,8 @@ void MidiEditor::learn() {
     auto flag=alive;
     input->setRawHandler([this,flag](MidiBinding::Message message,int channel,int number,int value){
         if(!flag->load())return;
-        // Reader thread: marshal. The queued call is dropped by Qt if the dialog
-        // is gone before it runs.
+        // Reader thread, under the reader's lock: marshal and return. The flag is
+        // belt and braces on top of the barrier described in the destructor.
         QMetaObject::invokeMethod(this,[this,message,channel,number,value]{
             learned(message,channel,number,value);
         },Qt::QueuedConnection);

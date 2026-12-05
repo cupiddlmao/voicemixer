@@ -51,7 +51,9 @@ void PluginRacks::launch(int i,bool background){
     if(hosts[i].state()!=QProcess::NotRunning)return;
     const auto exe=executable();if(exe.isEmpty()){failed[i]=true;engine.message="Plugin hosting was not built. Rebuild with BUILD_PLUGIN_HOST=ON.";if(engine.changed)engine.changed();return;}
     hung[i]=false;visible[i]=!background;heartbeat[i].clear();progress[i].start();
-    QDir().mkpath(folder(i));QFile::remove(folder(i)+"/busy.json");QFile::remove(folder(i)+"/heartbeat.json");QFile::remove(folder(i)+"/hide.request");QFile::remove(folder(i)+"/visibility.json");
+    // The rack folder is this user's alone: it holds the plugin chain and saved plugin state (see the host's Rack::save).
+    if(QDir().mkpath(folder(i)))QFile::setPermissions(folder(i),QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+    QFile::remove(folder(i)+"/busy.json");QFile::remove(folder(i)+"/heartbeat.json");QFile::remove(folder(i)+"/hide.request");QFile::remove(folder(i)+"/visibility.json");
     const QString log=folder(i)+"/host.log";if(QFileInfo(log).size()>2*1024*1024){QFile::remove(log+".previous");QFile::rename(log,log+".previous");}QFile::remove(folder(i)+"/quit.request");QFile::remove(folder(i)+"/show.request");
     QStringList args{folder(i),pluginNodeName(i),i<5?QString("Hardware input %1").arg(i+1):QStringList{"System","Music","AUX"}[i-5]};if(background)args<<"--background";
     auto environment=QProcessEnvironment::systemEnvironment();
