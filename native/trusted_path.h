@@ -15,17 +15,24 @@
 // are resolved, is owned by root or the current user and is not writable by
 // others. A file the user picks in a dialog is their own choice and does not go
 // through this check.
-inline bool pathIsTrusted(const char* path){
+//
+// The resolved path is what the caller must load, not the path it passed in.
+// A stored spelling can travel through a symlink in a directory its owner can
+// write, such as /tmp: the link resolves to somewhere trusted, the check passes,
+// and then the owner retargets it before the loader opens the original string.
+// Opening the path this function resolved leaves nothing to retarget.
+inline std::string trustedPathOf(const char* path){
     char resolved[PATH_MAX];
-    if(!path||!::realpath(path,resolved))return false;
+    if(!path||!::realpath(path,resolved))return {};
     std::string current(resolved);
     for(;;){
         struct stat info;
-        if(::stat(current.c_str(),&info)!=0)return false;
-        if(info.st_uid!=0&&info.st_uid!=::geteuid())return false;
-        if(info.st_mode&S_IWOTH)return false;
-        if(current=="/")return true;
+        if(::stat(current.c_str(),&info)!=0)return {};
+        if(info.st_uid!=0&&info.st_uid!=::geteuid())return {};
+        if(info.st_mode&S_IWOTH)return {};
+        if(current=="/")return resolved;
         const auto slash=current.rfind('/');
         current=slash==0?"/":current.substr(0,slash);
     }
 }
+inline bool pathIsTrusted(const char* path){return !trustedPathOf(path).empty();}

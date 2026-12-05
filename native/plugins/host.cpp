@@ -187,8 +187,10 @@ public:
         const String quarantined=folder.getChildFile("loading.txt").loadFileAsString();
         if(auto* a=items.getArray())for(const auto& item:*a){
             auto xml=parseXML(item["description"].toString());PluginDescription d;if(!xml||!d.loadFromXml(*xml)){incompleteLoad=true;continue;}
-            // rack.json is read back from disk, so its paths are untrusted like a profile's: a library anyone could plant or replace is refused before anything is opened.
-            if(!pathIsTrusted(d.fileOrIdentifier.toRawUTF8())){incompleteLoad=true;report("Refused "+d.name+": "+d.fileOrIdentifier+" is not an installed plugin location; move it into ~/.vst3, ~/.ladspa or the matching system folder");continue;}
+            // rack.json is read back from disk, so its paths are untrusted like a profile's: a library anyone could plant or replace is refused before anything is opened. The resolved path is the one that gets loaded — opening the stored spelling would let whoever owns a symlink on the way retarget it after the check.
+            const auto trusted=trustedPathOf(d.fileOrIdentifier.toRawUTF8());
+            if(trusted.empty()){incompleteLoad=true;report("Refused "+d.name+": "+d.fileOrIdentifier+" is not an installed plugin location; move it into ~/.vst3, ~/.ladspa or the matching system folder");continue;}
+            d.fileOrIdentifier=String::fromUTF8(trusted.c_str());
             if(d.createIdentifierString()==quarantined){incompleteLoad=true;report("Skipped a plugin that previously crashed while loading: "+d.name);continue;}
             folder.getChildFile("loading.txt").replaceWithText(d.createIdentifierString());
             if(!instantiate(d,item["state"].toString(),bool(item["bypass"])))incompleteLoad=true;
